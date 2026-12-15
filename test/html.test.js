@@ -83,3 +83,31 @@ test("押せるものは高さ44px以上", () => {
   assert.ok(/\.sample \{[^}]*min-height: 44px/.test(css));
   assert.ok(!/\.btn\.small \{[^}]*min-height: (?:[0-3]?\d|4[0-3])px/.test(css));
 });
+
+test("準備中に停止したら、遅れてカメラが見つかっても起動しない", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const buttons = {}, statuses = [];
+  let resolve;
+  const env = {
+    $: id => buttons[id] ||= {},
+    qrStatus: key => statuses.push(key),
+    hideResult() {}, clearImage() {},
+    QrScanner: { hasCamera: () => new Promise(done => { resolve = done; }) }
+  };
+  const start = app.slice(app.indexOf("async function startCamera"), app.indexOf("async function decodeFile"));
+  runInNewContext("let scanner = null, cameraSeq = 0;\n" + start, env);
+  const pending = env.startCamera();
+  assert.equal(buttons.stopCameraBtn.disabled, false);
+  env.stopCamera();
+  resolve(true);
+  await pending;
+  assert.equal(buttons.cameraBox.hidden, true);
+  assert.equal(buttons.startCameraBtn.disabled, false);
+  assert.deepEqual(statuses, ["qrPreparing"]);
+});
+
+test("手入力の変更とタブ移動で以前の判定や画像を破棄", () => {
+  assert.match(app, /\$\("payload"\)\.addEventListener\("input", [^}]*hideResult\(\)/);
+  assert.ok(app.includes('if (name !== "qr") resetScan();'));
+  assert.match(app, /function clearImage\(\) \{[^}]*decodeSeq\+\+[^}]*revokeObjectURL/);
+});

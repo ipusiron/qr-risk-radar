@@ -227,6 +227,7 @@
 
   function hideResult() {
     last = null;
+    qrMadeFor = null;
     const box = $("result");
     box.hidden = true;
     box.replaceChildren();
@@ -313,7 +314,7 @@
       t.tabIndex = on ? 0 : -1;
       $(t.getAttribute("aria-controls")).hidden = !on;
     }
-    if (name !== "qr") stopCamera();
+    if (name !== "qr") resetScan();
   }
   function setupTabs() {
     for (const t of tabs()) {
@@ -336,7 +337,7 @@
   }
 
   // ---------- QR コードを読む ----------
-  let scanner = null;
+  let scanner = null, cameraSeq = 0;
   const QrScanner = window.QrScanner;
   // qr-scanner は、ブラウザーに QR 用の BarcodeDetector がなければデコーダーを import() で読む。Chromium・Edge は file:// で
   // 開いたページの import() を拒むので、同じ中身を通常のスクリプトにした js/qr-worker.js からワーカーを作る
@@ -374,30 +375,39 @@
 
   async function startCamera() {
     if (!QrScanner) { qrStatus("qrNoLibrary", true); return; }
-    if (scanner) return;
+    if (scanner || $("startCameraBtn").disabled) return;
+    const request = ++cameraSeq;
     hideResult();
-    $("imageBox").hidden = true;
+    clearImage();
     $("startCameraBtn").disabled = true;
+    $("stopCameraBtn").disabled = false;
     qrStatus("qrPreparing");
     try {
       if (!(await QrScanner.hasCamera())) throw new Error("no-camera");
+      if (request !== cameraSeq) return;
       $("cameraBox").hidden = false;
       const old = $("cameraBox").querySelector(".scan-overlay");
       if (old) old.remove();
-      scanner = new QrScanner($("preview"), (r) => { const text = r.data; stopCamera(); onDecoded(text); }, {
+      scanner = new QrScanner($("preview"), (r) => {
+        if (request !== cameraSeq) return;
+        stopCamera();
+        onDecoded(r.data);
+      }, {
         returnDetailedScanResult: true, preferredCamera: "environment", highlightScanRegion: true, highlightCodeOutline: false,
         overlay: scanOverlay(), maxScansPerSecond: 10,
       });
       await scanner.start();
-      $("stopCameraBtn").disabled = false;
+      if (request !== cameraSeq) return;
       qrStatus("qrAim");
     } catch (e) {
+      if (request !== cameraSeq) return;
       stopCamera();
       qrStatus(e && e.message === "no-camera" ? "qrNoCamera" : "qrCameraFailed", true);
     }
   }
 
   function stopCamera() {
+    cameraSeq++;
     if (scanner) { scanner.stop(); scanner.destroy(); scanner = null; }
     $("cameraBox").hidden = true;
     $("startCameraBtn").disabled = false;
@@ -432,6 +442,21 @@
 
   // 画像を読む（ファイルの選択・貼り付け・ドロップの共通）。続けて読ませたときは、最後の画像の結果だけを出す
   let decodeSeq = 0, lastImage = null;
+  function clearImage() {
+    decodeSeq++;
+    const img = $("imagePreview");
+    if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+    delete img.dataset.url;
+    img.removeAttribute("src");
+    lastImage = null;
+    paintImageName();
+    $("imageBox").hidden = true;
+  }
+  function resetScan() {
+    stopCamera();
+    clearImage();
+    qrStatus(null);
+  }
   function paintImageName() {
     $("imageName").textContent = lastImage ? U.imageName(lastImage.name, fmt(Math.max(1, Math.round(lastImage.size / 1024)))) : "";
   }
@@ -511,6 +536,14 @@
     setLanguage(I18N.initialLanguage(location.search, I18N.readSaved(), navigator.languages || [navigator.language]), false);
     setupTabs();
     setupPasteAndDrop();
+    window.addEventListener("pagehide", () => {
+      resetScan();
+      hideResult();
+    });
+    $("payload").addEventListener("input", () => {
+      setStatus("manualStatus", null);
+      hideResult();
+    });
     $("analyzeBtn").addEventListener("click", () => {
       const v = $("payload").value;
       if (!v.trim()) { setStatus("manualStatus", "emptyInput"); hideResult(); return; }
